@@ -603,11 +603,7 @@ fn parse_draw(verb: &str, rest: &str) -> Result<Line, String> {
         _ => return Err(format!("unknown draw verb {verb}")),
     };
 
-    // Apply aliases
-    let shape = match shape {
-        DrawShape::Box => DrawShape::Box,
-        s => s,
-    };
+    // Apply aliases (currently no aliases needed)
 
     if shape == DrawShape::Clear {
         if !rest.trim().is_empty() {
@@ -697,8 +693,7 @@ fn parse_draw(verb: &str, rest: &str) -> Result<Line, String> {
     // Options
     while i < toks.len() {
         let opt = &toks[i];
-        if opt.starts_with('@') {
-            let name = &opt[1..];
+        if let Some(name) = opt.strip_prefix('@') {
             if name.is_empty() || name.len() > 24 || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
                 return Err(format!("bad id {opt}: 1-24 letters, digits, - or _"));
             }
@@ -750,7 +745,7 @@ fn parse_draw(verb: &str, rest: &str) -> Result<Line, String> {
                         _ => parse_number(value).map(|n| n as u32),
                     };
                     match s {
-                        Some(sp) if sp >= MIN_SPEED && sp <= MAX_SPEED => speed = Some(sp),
+                        Some(sp) if (MIN_SPEED..=MAX_SPEED).contains(&sp) => speed = Some(sp),
                         _ => return Err(format!("speed must be slow, normal, fast or {MIN_SPEED}-{MAX_SPEED}")),
                     }
                 }
@@ -799,7 +794,7 @@ fn parse_draw(verb: &str, rest: &str) -> Result<Line, String> {
             }
             DrawShape::Stroke => {
                 if nums.len() < 4 || nums.len() > 2 * MAX_STROKE_POINTS || nums.len() % 2 != 0 {
-                    return Err(format!("stroke needs 2-48 points: X1 Y1 X2 Y2 ..."));
+                    return Err("stroke needs 2-48 points: X1 Y1 X2 Y2 ...".to_string());
                 }
             }
             DrawShape::Pen | DrawShape::Marker => {
@@ -830,7 +825,7 @@ fn parse_draw(verb: &str, rest: &str) -> Result<Line, String> {
                 }
             }
             DrawShape::Answer => {
-                if nums.len() != 0 && nums.len() != 2 {
+                if !nums.is_empty() && nums.len() != 2 {
                     return Err("answer needs \"text\" (answer \"...\", answer #N \"...\", answer X Y \"...\")".into());
                 }
                 if text.is_none() {
@@ -845,25 +840,17 @@ fn parse_draw(verb: &str, rest: &str) -> Result<Line, String> {
     if let Some(ref t) = text {
         let len = t.chars().count();
         match shape {
-            DrawShape::Label => {
-                if len > MAX_LABEL {
-                    return Err(format!("label text longer than {MAX_LABEL} chars"));
-                }
+            DrawShape::Label if len > MAX_LABEL => {
+                return Err(format!("label text longer than {MAX_LABEL} chars"));
             }
-            DrawShape::Card => {
-                if len > MAX_CARD {
-                    return Err(format!("card text longer than {MAX_CARD} chars"));
-                }
+            DrawShape::Card if len > MAX_CARD => {
+                return Err(format!("card text longer than {MAX_CARD} chars"));
             }
-            DrawShape::Text => {
-                if len > MAX_TEXT {
-                    return Err(format!("text longer than {MAX_TEXT} chars"));
-                }
+            DrawShape::Text if len > MAX_TEXT => {
+                return Err(format!("text longer than {MAX_TEXT} chars"));
             }
-            DrawShape::Answer => {
-                if len > MAX_ANSWER {
-                    return Err(format!("answer text longer than {MAX_ANSWER} chars"));
-                }
+            DrawShape::Answer if len > MAX_ANSWER => {
+                return Err(format!("answer text longer than {MAX_ANSWER} chars"));
             }
             _ => {}
         }
