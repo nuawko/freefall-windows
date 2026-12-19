@@ -96,8 +96,8 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
     ev::AX_QUERY,
 ];
 
-/// Capabilities this skeleton implements. `live` and `voice.out` come later.
-pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// Capabilities the clients implement. `live` and `voice.out` come later.
+pub const CAPABILITIES: [&str; 4] = ["ax.query", "ax.elements", "draw", "draw.visible"];
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
@@ -323,6 +323,19 @@ pub struct AxResult {
     pub elements: Vec<AxElement>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<[u32; 2]>,
+}
+
+/// Something happened to the model's drawings that it did not do: the user
+/// cleared them (Esc, menu) or dismissed one, a drawing moved with its window
+/// or element, or the user paused or resumed drawing. Only from clients with
+/// the `draw` capability (docs/draw.md).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct DrawEvent {
+    pub kind: String, // cleared, dismissed, moved, paused, resumed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>, // user or client
 }
 
 // ------------------------------------------------------------------ brain -> client

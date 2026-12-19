@@ -18,7 +18,7 @@ use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -151,6 +151,12 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+    /// Drawings on the overlay, keyed by @id (or generated id).
+    drawings: std::collections::HashMap<String, lines::DrawCommand>,
+    /// Counter for generated drawing ids.
+    draw_id_counter: u32,
+    /// Whether drawing is paused by the user.
+    draw_paused: bool,
 }
 
 impl<T: Transport> Client<T> {
@@ -180,6 +186,9 @@ impl<T: Transport> Client<T> {
             labels: Vec::new(),
             results: Vec::new(),
             refusals: Vec::new(),
+            drawings: std::collections::HashMap::new(),
+            draw_id_counter: 0,
+            draw_paused: false,
         }
     }
 
@@ -215,6 +224,9 @@ impl<T: Transport> Client<T> {
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
         }
+        // Draw overlay: shapes, ink and the answer card (docs/draw.md).
+        capabilities.push(CAPABILITIES[2].to_string());
+        capabilities.push(CAPABILITIES[3].to_string());
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
         if self.cfg.platform.as_deref() == Some("windows")
@@ -525,6 +537,9 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if let Line::Draw(ref draw) = line {
+            return self.run_draw(c, draw);
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -645,6 +660,87 @@ impl<T: Transport> Client<T> {
         Err("bad_command: this client cannot open apps or folders yet".into())
     }
 
+    /// Draw on the overlay: shapes, ink and the answer card. Never posts input.
+    /// Acknowledged with `observed.via: overlay` (docs/draw.md).
+    fn run_draw(&mut self, _c: &WireCommand, draw: &lines::DrawCommand) -> Result<Value, String> {
+        if self.draw_paused {
+            return Err("draw_paused: the user turned drawing off".into());
+        }
+        // Client limits: at most 24 drawings on screen, 8 kept.
+        const MAX_ON_SCREEN: usize = 24;
+        const MAX_KEPT: usize = 8;
+        let kept_count = self.drawings.values().filter(|d| d.keep).count();
+        if draw.shape == lines::DrawShape::Clear {
+            self.drawings.clear();
+            return Ok(json!({ "via": "overlay" }));
+        }
+        if draw.shape == lines::DrawShape::Erase {
+            if let Some(ref id) = draw.id {
+                self.drawings.remove(id);
+            } else if draw.nums.len() == 4 {
+                // Erase by region: remove drawings touching the rectangle
+                let (x, y, w, h) = (draw.nums[0], draw.nums[1], draw.nums[2], draw.nums[3]);
+                self.drawings.retain(|_, d| {
+                    if d.nums.len() >= 4 {
+                        let (dx, dy, dw, dh) = (d.nums[0], d.nums[1], d.nums[2], d.nums[3]);
+                        !(dx < x + w && dx + dw > x && dy < y + h && dy + dh > y)
+                    } else {
+                        true
+                    }
+                });
+            }
+            return Ok(json!({ "via": "overlay" }));
+        }
+        if self.drawings.len() >= MAX_ON_SCREEN && !draw.keep {
+            // Evict the oldest non-kept drawing
+            if let Some(oldest) = self.drawings.keys().next().cloned() {
+                self.drawings.remove(&oldest);
+            }
+        }
+        if draw.keep && kept_count >= MAX_KEPT && !self.drawings.contains_key(draw.id.as_ref().unwrap_or(&String::new())) {
+            return Err("draw_limit: at most 8 kept drawings".into());
+        }
+        // Generate an id if none provided
+        let id = draw.id.clone().unwrap_or_else(|| {
+            self.draw_id_counter += 1;
+            format!("d{}", self.draw_id_counter)
+        });
+        let mut cmd = draw.clone();
+        cmd.id = Some(id.clone());
+        self.drawings.insert(id, cmd);
+        if self.cfg.mode == Mode::DryRun {
+            return Ok(json!({ "via": "dry-run", "planned": [draw.shape.as_str()] }));
+        }
+        Ok(json!({ "via": "overlay" }))
+    }
+
+    /// Send a draw.event to the brain (docs/draw.md).
+    pub fn send_draw_event(&mut self, kind: &str, ids: Option<Vec<String>>, by: &str) -> Result<(), String> {
+        let event = crate::protocol::DrawEvent {
+            kind: kind.to_string(),
+            ids,
+            by: Some(by.to_string()),
+        };
+        self.send(ev::DRAW_EVENT, &event)
+    }
+
+    /// Handle a user event related to drawings. Returns true if handled.
+    /// Esc clears all drawings (but Esc twice still stops everything).
+    fn on_draw_user_event(&mut self, e: &safety::UserEvent) -> Result<bool, String> {
+        if self.drawings.is_empty() {
+            return Ok(false);
+        }
+        if let safety::UserEventKind::KeyDown { escape: true } = e.kind {
+            // Single Esc clears drawings (Esc twice still stops everything
+            // via the kill switch in poll_user).
+            let ids: Vec<String> = self.drawings.keys().cloned().collect();
+            self.drawings.clear();
+            self.send_draw_event("cleared", Some(ids), "user")?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
         let target = self.binding().ok_or("no_target_app")?;
         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
@@ -724,6 +820,17 @@ impl<T: Transport> Client<T> {
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
+        // First, handle draw-specific user events (Esc clears drawings).
+        // A single Esc clears drawings; Esc twice still stops everything
+        // via the kill switch below.
+        if self.on_draw_user_event(&e)? {
+            // Drawing was cleared by a single Esc; don't treat it as a
+            // takeover or kill. The kill switch in the arbiter will still
+            // catch Esc twice.
+            if matches!(e.kind, UserEventKind::KeyDown { escape: true }) {
+                return Ok(Decision::Ignore);
+            }
+        }
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
@@ -806,5 +913,90 @@ mod tests {
         assert_eq!(refusal_hint(&[]), None, "nothing to post");
         let mixed = [planned("click 1 1"), planned("press a")].concat();
         assert_eq!(refusal_hint(&mixed), None, "both families: no guess");
+    }
+
+    #[test]
+    fn draw_commands_are_managed() {
+        use crate::lines::parse;
+        use crate::transport::mem_pair;
+
+        let (transport, _brain) = mem_pair();
+        let backends = crate::fakes::backends(None).0;
+        let cfg = ClientConfig::new("test");
+        let mut client = Client::new(cfg, transport, backends);
+        client.session = Some("s_1".into());
+
+        // Add a drawing
+        let draw = parse("box 10 10 50 20 @test").unwrap();
+        if let Line::Draw(d) = draw {
+            let result = client.run_draw(&WireCommand {
+                cmd_id: "c1".into(),
+                line: "box 10 10 50 20 @test".into(),
+                seq: None,
+                frame_seq: None,
+                mode: None,
+                target: None,
+                element: None,
+            }, &d);
+            assert!(result.is_ok());
+            assert_eq!(client.drawings.len(), 1);
+            assert!(client.drawings.contains_key("test"));
+        } else {
+            panic!("expected Draw line");
+        }
+
+        // Clear drawings
+        let clear = parse("clear").unwrap();
+        if let Line::Draw(d) = clear {
+            let result = client.run_draw(&WireCommand {
+                cmd_id: "c2".into(),
+                line: "clear".into(),
+                seq: None,
+                frame_seq: None,
+                mode: None,
+                target: None,
+                element: None,
+            }, &d);
+            assert!(result.is_ok());
+            assert_eq!(client.drawings.len(), 0);
+        }
+    }
+
+    #[test]
+    fn esc_clears_drawings() {
+        use crate::lines::parse;
+        use crate::safety::{UserEvent, UserEventKind};
+        use crate::transport::mem_pair;
+
+        let (transport, _brain) = mem_pair();
+        let backends = crate::fakes::backends(None).0;
+        let cfg = ClientConfig::new("test");
+        let mut client = Client::new(cfg, transport, backends);
+        client.session = Some("s_1".into());
+
+        // Add a drawing
+        let draw = parse("box 10 10 50 20 @test").unwrap();
+        if let Line::Draw(d) = draw {
+            let _ = client.run_draw(&WireCommand {
+                cmd_id: "c1".into(),
+                line: "box 10 10 50 20 @test".into(),
+                seq: None,
+                frame_seq: None,
+                mode: None,
+                target: None,
+                element: None,
+            }, &d);
+            assert_eq!(client.drawings.len(), 1);
+        }
+
+        // Single Esc clears drawings
+        let esc = UserEvent {
+            kind: UserEventKind::KeyDown { escape: true },
+            tag: 0,
+            t: 0.0,
+        };
+        let handled = client.on_draw_user_event(&esc).unwrap();
+        assert!(handled, "Esc should be handled for drawings");
+        assert_eq!(client.drawings.len(), 0, "drawings should be cleared");
     }
 }

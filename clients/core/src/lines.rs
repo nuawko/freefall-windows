@@ -8,18 +8,22 @@
 //! press #N            type #N "text"                         focus #N
 //! open "App or folder"
 //! inspect/say/done/note/task/point ...   (no input: acknowledged as noop)
+//!
+//! Draw lines (overlay, never post input):
+//! box X Y W H ["label"] | box #N ["label"]   circle X Y R ["label"] | circle #N
+//! ellipse X Y W H ["label"] | ellipse #N     line X1 Y1 X2 Y2
+//! arrow X1 Y1 X2 Y2 ["label"] | arrow #N     stroke X1 Y1 X2 Y2 ...
+//! step K X Y ["label"] | step K #N           label X Y "text" | label #N "text"
+//! card X Y "text" | card #N "text"           text X Y "text"
+//! pen X Y DX DY ... | marker X Y DX DY ...
+//! erase @id | erase X Y W H                  clear
+//! answer "markdown" | answer #N "..." | answer X Y "..."
 //! ```
 //!
 //! The brain strips bullets, backticks and `click(...)` brackets, then sends
 //! most lines as the model wrote them: `hotkey ctrl+t`, `click 10, 20` and
 //! `type hello` arrive like that and must mean here what the brain checked.
 //! Element lines always arrive in the form above.
-//!
-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
-//! do not send the `draw` capability, so the brain sends them only `point` and
-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
@@ -27,6 +31,160 @@ pub enum Button {
     Right,
     Middle,
 }
+
+/// Draw shapes (overlay only, never post input). See `x-draw` in
+/// protocol/freefall-protocol.v1.json and docs/draw.md.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawShape {
+    Box,
+    Highlight,
+    Circle,
+    Ellipse,
+    Line,
+    Arrow,
+    Stroke,
+    Step,
+    Label,
+    Card,
+    Text,
+    Pen,
+    Marker,
+    Erase,
+    Answer,
+    Clear,
+}
+
+impl DrawShape {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DrawShape::Box => "box",
+            DrawShape::Highlight => "highlight",
+            DrawShape::Circle => "circle",
+            DrawShape::Ellipse => "ellipse",
+            DrawShape::Line => "line",
+            DrawShape::Arrow => "arrow",
+            DrawShape::Stroke => "stroke",
+            DrawShape::Step => "step",
+            DrawShape::Label => "label",
+            DrawShape::Card => "card",
+            DrawShape::Text => "text",
+            DrawShape::Pen => "pen",
+            DrawShape::Marker => "marker",
+            DrawShape::Erase => "erase",
+            DrawShape::Answer => "answer",
+            DrawShape::Clear => "clear",
+        }
+    }
+
+    /// Shapes that also take `#N` (an element of the turn's table).
+    pub fn takes_element(&self) -> bool {
+        matches!(
+            self,
+            DrawShape::Box
+                | DrawShape::Highlight
+                | DrawShape::Circle
+                | DrawShape::Ellipse
+                | DrawShape::Arrow
+                | DrawShape::Step
+                | DrawShape::Label
+                | DrawShape::Card
+                | DrawShape::Answer
+        )
+    }
+
+    pub fn takes_label(&self) -> bool {
+        matches!(
+            self,
+            DrawShape::Box
+                | DrawShape::Highlight
+                | DrawShape::Circle
+                | DrawShape::Ellipse
+                | DrawShape::Arrow
+                | DrawShape::Step
+        )
+    }
+
+    pub fn needs_text(&self) -> bool {
+        matches!(
+            self,
+            DrawShape::Label | DrawShape::Card | DrawShape::Text | DrawShape::Answer
+        )
+    }
+
+    pub fn takes_width(&self) -> bool {
+        matches!(
+            self,
+            DrawShape::Line
+                | DrawShape::Arrow
+                | DrawShape::Stroke
+                | DrawShape::Pen
+                | DrawShape::Marker
+                | DrawShape::Box
+                | DrawShape::Highlight
+                | DrawShape::Circle
+                | DrawShape::Ellipse
+        )
+    }
+
+    pub fn takes_icon(&self) -> bool {
+        matches!(
+            self,
+            DrawShape::Label | DrawShape::Card | DrawShape::Step | DrawShape::Answer
+        )
+    }
+
+    pub fn paced(&self) -> bool {
+        matches!(self, DrawShape::Stroke | DrawShape::Pen | DrawShape::Marker)
+    }
+}
+
+/// A parsed draw command.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawCommand {
+    pub shape: DrawShape,
+    /// Frame pixels as written: box/ellipse/erase X Y W H, circle X Y R,
+    /// line/arrow X1 Y1 X2 Y2, stroke X1 Y1 X2 Y2 ..., pen/marker X Y DX DY ...,
+    /// step/label/card/text/answer X Y. Empty with `element` or for `answer "..."`.
+    pub nums: Vec<i64>,
+    /// `#N` element reference, when used instead of coordinates.
+    pub element: Option<u32>,
+    /// K of `step K ...`.
+    pub step: Option<u32>,
+    /// The label, or the text of label, card, text and answer.
+    pub text: Option<String>,
+    /// `@id` name for replace/erase.
+    pub id: Option<String>,
+    /// `color=NAME` or `color=#RRGGBB[AA]`.
+    pub color: Option<String>,
+    /// `keep` stays until erased or cleared.
+    pub keep: bool,
+    /// `icon=NAME` (SF Symbol name on macOS; other clients may show none).
+    pub icon: Option<String>,
+    /// `width=N` (1-24 pt).
+    pub width: Option<u32>,
+    /// `speed=N|slow|normal|fast` (points per second for ink).
+    pub speed: Option<u32>,
+    /// `straight` (an arrow without its curve).
+    pub straight: bool,
+}
+
+pub const MAX_LABEL: usize = 120;
+pub const MAX_TEXT: usize = 120;
+pub const MAX_CARD: usize = 600;
+pub const MAX_ANSWER: usize = 4000;
+pub const MAX_STROKE_POINTS: usize = 48;
+pub const MAX_INK_MOVES: usize = 64;
+pub const MAX_STEP: u32 = 99;
+pub const MAX_WIDTH: u32 = 24;
+pub const MIN_SPEED: u32 = 50;
+pub const MAX_SPEED: u32 = 4000;
+
+pub const SPEED_PRESETS: &[(&str, u32)] = &[("slow", 300), ("normal", 700), ("fast", 1600)];
+
+pub const COLORS: &[&str] = &[
+    "red", "orange", "yellow", "green", "mint", "teal", "cyan", "blue", "indigo", "purple", "pink", "brown",
+    "gray", "white", "black",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Line {
@@ -90,6 +248,8 @@ pub enum Line {
     NoInput {
         verb: String,
     },
+    /// Draw on the overlay: shapes, ink and the answer card. Never posts input.
+    Draw(DrawCommand),
 }
 
 pub const MAX_TYPE_CHARS: usize = 2_000;
@@ -114,7 +274,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Draw(_))
     }
 }
 
@@ -336,9 +496,393 @@ pub fn parse(line: &str) -> Result<Line, String> {
             Line::Open { target }
         }
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
+        "box" | "highlight" | "circle" | "ellipse" | "line" | "arrow" | "stroke" | "step" | "label" | "card"
+        | "text" | "pen" | "marker" | "erase" | "answer" | "clear" => {
+            return parse_draw(verb, rest);
+        }
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),
     })
+}
+
+/// Split on spaces and commas outside quotes.
+fn draw_tokens(rest: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut chars = rest.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() || c == ',' {
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            let quote = c;
+            let mut token = String::new();
+            token.push(c);
+            let mut escaped = false;
+            let mut closed = false;
+            for c2 in chars.by_ref() {
+                token.push(c2);
+                if escaped {
+                    escaped = false;
+                } else if c2 == '\\' {
+                    escaped = true;
+                } else if c2 == quote {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                return Err("unterminated quoted string".into());
+            }
+            out.push(token);
+        } else {
+            let mut token = String::new();
+            token.push(c);
+            for c2 in chars.by_ref() {
+                if c2.is_whitespace() || c2 == ',' {
+                    break;
+                }
+                token.push(c2);
+            }
+            out.push(token);
+        }
+    }
+    Ok(out)
+}
+
+fn is_number(s: &str) -> bool {
+    let s = s.strip_prefix('-').unwrap_or(s);
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || c == '.') && s.matches('.').count() <= 1
+}
+
+fn parse_number(s: &str) -> Option<i64> {
+    if !is_number(s) {
+        return None;
+    }
+    let v: f64 = s.parse().ok()?;
+    if v < i32::MIN as f64 || v > i32::MAX as f64 {
+        return None;
+    }
+    Some(v.round_ties_even() as i64)
+}
+
+fn parse_element_ref(s: &str) -> Option<u32> {
+    let digits = s.strip_prefix('#')?;
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let n: u32 = digits.parse().ok()?;
+    if (1..=100_000).contains(&n) {
+        Some(n)
+    } else {
+        None
+    }
+}
+
+fn is_quoted_str(s: &str) -> bool {
+    s.len() >= 2 && (s.starts_with('"') || s.starts_with('\'')) && s.chars().next() == s.chars().last()
+}
+
+fn parse_draw(verb: &str, rest: &str) -> Result<Line, String> {
+    let shape = match verb {
+        "box" => DrawShape::Box,
+        "highlight" => DrawShape::Highlight,
+        "circle" => DrawShape::Circle,
+        "ellipse" => DrawShape::Ellipse,
+        "line" => DrawShape::Line,
+        "arrow" => DrawShape::Arrow,
+        "stroke" => DrawShape::Stroke,
+        "step" => DrawShape::Step,
+        "label" => DrawShape::Label,
+        "card" => DrawShape::Card,
+        "text" => DrawShape::Text,
+        "pen" => DrawShape::Pen,
+        "marker" => DrawShape::Marker,
+        "erase" => DrawShape::Erase,
+        "answer" => DrawShape::Answer,
+        "clear" => DrawShape::Clear,
+        _ => return Err(format!("unknown draw verb {verb}")),
+    };
+
+    // Apply aliases
+    let shape = match shape {
+        DrawShape::Box => DrawShape::Box,
+        s => s,
+    };
+
+    if shape == DrawShape::Clear {
+        if !rest.trim().is_empty() {
+            return Err("clear takes no arguments".into());
+        }
+        return Ok(Line::Draw(DrawCommand {
+            shape,
+            nums: vec![],
+            element: None,
+            step: None,
+            text: None,
+            id: None,
+            color: None,
+            keep: false,
+            icon: None,
+            width: None,
+            speed: None,
+            straight: false,
+        }));
+    }
+
+    let toks = draw_tokens(rest)?;
+    if toks.is_empty() {
+        return Err(format!("{verb} needs arguments"));
+    }
+
+    let mut nums: Vec<i64> = Vec::new();
+    let mut element: Option<u32> = None;
+    let mut step: Option<u32> = None;
+    let mut text: Option<String> = None;
+    let mut id: Option<String> = None;
+    let mut color: Option<String> = None;
+    let mut keep = false;
+    let mut icon: Option<String> = None;
+    let mut width: Option<u32> = None;
+    let mut speed: Option<u32> = None;
+    let mut straight = false;
+
+    let mut i = 0;
+
+    // Step number for step shape
+    if shape == DrawShape::Step {
+        if i >= toks.len() {
+            return Err("step needs K X Y or K #N".into());
+        }
+        let k = parse_number(&toks[i]).ok_or("step needs a number K")?;
+        if k < 1 || k > MAX_STEP as i64 {
+            return Err(format!("step number must be 1-{MAX_STEP}"));
+        }
+        step = Some(k as u32);
+        i += 1;
+    }
+
+    // Element reference or numbers
+    if i < toks.len() {
+        if let Some(el) = parse_element_ref(&toks[i]) {
+            if !shape.takes_element() {
+                return Err(format!("{verb} takes coordinates, not #N"));
+            }
+            element = Some(el);
+            i += 1;
+        } else {
+            // Parse numbers
+            while i < toks.len() {
+                if let Some(n) = parse_number(&toks[i]) {
+                    nums.push(n);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Text (quoted string)
+    if i < toks.len() && is_quoted_str(&toks[i]) {
+        let raw = &toks[i];
+        let unquoted = unquote(raw)?;
+        if shape.needs_text() || shape.takes_label() {
+            text = Some(unquoted);
+            i += 1;
+        } else {
+            return Err(format!("{verb} takes no text"));
+        }
+    }
+
+    // Options
+    while i < toks.len() {
+        let opt = &toks[i];
+        if opt.starts_with('@') {
+            let name = &opt[1..];
+            if name.is_empty() || name.len() > 24 || !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+                return Err(format!("bad id {opt}: 1-24 letters, digits, - or _"));
+            }
+            id = Some(name.to_string());
+        } else if opt == "keep" {
+            keep = true;
+        } else if opt == "straight" && shape == DrawShape::Arrow {
+            straight = true;
+        } else if let Some((key, value)) = opt.split_once('=') {
+            match key.to_lowercase().as_str() {
+                "color" | "colour" => {
+                    let c = value.to_lowercase();
+                    if COLORS.contains(&c.as_str()) || (c.starts_with('#') && (c.len() == 7 || c.len() == 9)) {
+                        color = Some(c);
+                    } else {
+                        return Err(format!("unknown color {value}"));
+                    }
+                }
+                "icon" => {
+                    if !shape.takes_icon() {
+                        return Err(format!("{verb} takes no icon"));
+                    }
+                    if value.len() > 48 || !value.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '_') {
+                        return Err(format!("bad icon {value}"));
+                    }
+                    if value == "apple.logo" || value == "applelogo" {
+                        return Err(format!("icon {value} is not allowed"));
+                    }
+                    icon = Some(value.to_string());
+                }
+                "width" => {
+                    if !shape.takes_width() {
+                        return Err(format!("{verb} takes no width"));
+                    }
+                    let w = parse_number(value).ok_or("width needs a number")?;
+                    if w < 1 || w > MAX_WIDTH as i64 {
+                        return Err(format!("width must be 1-{MAX_WIDTH}"));
+                    }
+                    width = Some(w as u32);
+                }
+                "speed" => {
+                    if !shape.paced() {
+                        return Err(format!("{verb} takes no speed"));
+                    }
+                    let s = match value.to_lowercase().as_str() {
+                        "slow" => Some(300),
+                        "normal" => Some(700),
+                        "fast" => Some(1600),
+                        _ => parse_number(value).map(|n| n as u32),
+                    };
+                    match s {
+                        Some(sp) if sp >= MIN_SPEED && sp <= MAX_SPEED => speed = Some(sp),
+                        _ => return Err(format!("speed must be slow, normal, fast or {MIN_SPEED}-{MAX_SPEED}")),
+                    }
+                }
+                "id" => {
+                    if value.is_empty() || value.len() > 24 || !value.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+                        return Err(format!("bad id {value}"));
+                    }
+                    id = Some(value.to_string());
+                }
+                _ => return Err(format!("unknown {verb} option {key}")),
+            }
+        } else if COLORS.contains(&opt.to_lowercase().as_str()) {
+            color = Some(opt.to_lowercase());
+        } else {
+            return Err(format!("unknown {verb} option {opt}"));
+        }
+        i += 1;
+    }
+
+    // Validate geometry
+    if element.is_none() {
+        match shape {
+            DrawShape::Box | DrawShape::Highlight | DrawShape::Ellipse => {
+                if nums.len() != 4 {
+                    return Err(format!("{verb} needs X Y W H or #N"));
+                }
+                if nums[2] <= 0 || nums[3] <= 0 {
+                    return Err(format!("{verb} needs positive W H"));
+                }
+            }
+            DrawShape::Circle => {
+                if nums.len() != 3 {
+                    return Err(format!("{verb} needs X Y R"));
+                }
+                if nums[2] <= 0 {
+                    return Err(format!("{verb} needs a positive R"));
+                }
+            }
+            DrawShape::Line | DrawShape::Arrow => {
+                if nums.len() != 4 {
+                    return Err(format!("{verb} needs X1 Y1 X2 Y2"));
+                }
+                if nums[0] == nums[2] && nums[1] == nums[3] {
+                    return Err(format!("{verb} needs two different points"));
+                }
+            }
+            DrawShape::Stroke => {
+                if nums.len() < 4 || nums.len() > 2 * MAX_STROKE_POINTS || nums.len() % 2 != 0 {
+                    return Err(format!("stroke needs 2-48 points: X1 Y1 X2 Y2 ..."));
+                }
+            }
+            DrawShape::Pen | DrawShape::Marker => {
+                if nums.len() < 4 || nums.len() > 2 + 2 * MAX_INK_MOVES || nums.len() % 2 != 0 {
+                    return Err(format!("{verb} needs X Y then 1-{MAX_INK_MOVES} moves DX DY"));
+                }
+            }
+            DrawShape::Step => {
+                if nums.len() != 2 {
+                    return Err("step needs K X Y or K #N".into());
+                }
+            }
+            DrawShape::Label | DrawShape::Card | DrawShape::Text => {
+                if nums.len() != 2 {
+                    return Err(format!("{verb} needs X Y \"text\" or #N \"text\""));
+                }
+                if text.is_none() {
+                    return Err(format!("{verb} needs text"));
+                }
+            }
+            DrawShape::Erase => {
+                if nums.is_empty() {
+                    if id.is_none() {
+                        return Err("erase needs @id or X Y W H".into());
+                    }
+                } else if nums.len() != 4 {
+                    return Err("erase needs @id or X Y W H".into());
+                }
+            }
+            DrawShape::Answer => {
+                if nums.len() != 0 && nums.len() != 2 {
+                    return Err("answer needs \"text\" (answer \"...\", answer #N \"...\", answer X Y \"...\")".into());
+                }
+                if text.is_none() {
+                    return Err("answer needs text".into());
+                }
+            }
+            DrawShape::Clear => {}
+        }
+    }
+
+    // Validate text lengths
+    if let Some(ref t) = text {
+        let len = t.chars().count();
+        match shape {
+            DrawShape::Label => {
+                if len > MAX_LABEL {
+                    return Err(format!("label text longer than {MAX_LABEL} chars"));
+                }
+            }
+            DrawShape::Card => {
+                if len > MAX_CARD {
+                    return Err(format!("card text longer than {MAX_CARD} chars"));
+                }
+            }
+            DrawShape::Text => {
+                if len > MAX_TEXT {
+                    return Err(format!("text longer than {MAX_TEXT} chars"));
+                }
+            }
+            DrawShape::Answer => {
+                if len > MAX_ANSWER {
+                    return Err(format!("answer text longer than {MAX_ANSWER} chars"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(Line::Draw(DrawCommand {
+        shape,
+        nums,
+        element,
+        step,
+        text,
+        id,
+        color,
+        keep,
+        icon,
+        width,
+        speed,
+        straight,
+    }))
 }
 
 /// `press #N`, `click #N`, `type #N "text"`, `focus #N`.
@@ -507,5 +1051,151 @@ mod tests {
         }
         let long = format!("type \"{}\"", "a".repeat(MAX_TYPE_CHARS + 1));
         assert!(parse(&long).is_err());
+    }
+
+    #[test]
+    fn parses_draw_commands() {
+        // Box with coordinates
+        let draw = parse("box 10 10 50 20").unwrap();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Box);
+                assert_eq!(d.nums, vec![10, 10, 50, 20]);
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Box with element reference
+        let draw = parse("box #5").unwrap();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Box);
+                assert_eq!(d.element, Some(5));
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Circle with label and color
+        let draw = parse(r#"circle 100 100 30 "Save" color=red"#).unwrap();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Circle);
+                assert_eq!(d.nums, vec![100, 100, 30]);
+                assert_eq!(d.text, Some("Save".to_string()));
+                assert_eq!(d.color, Some("red".to_string()));
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Arrow with options
+        let draw = parse(r#"arrow 10 80 40 18 "Go" straight width=3"#).unwrap();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Arrow);
+                assert_eq!(d.nums, vec![10, 80, 40, 18]);
+                assert_eq!(d.text, Some("Go".to_string()));
+                assert!(d.straight);
+                assert_eq!(d.width, Some(3));
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Step
+        let draw = parse(r#"step 2 40 40 "Then this""#).unwrap();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Step);
+                assert_eq!(d.step, Some(2));
+                assert_eq!(d.nums, vec![40, 40]);
+                assert_eq!(d.text, Some("Then this".to_string()));
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Label with icon
+        let draw = parse(r#"label 30 30 "Here" icon=star.fill"#).unwrap();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Label);
+                assert_eq!(d.nums, vec![30, 30]);
+                assert_eq!(d.text, Some("Here".to_string()));
+                assert_eq!(d.icon, Some("star.fill".to_string()));
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Pen with speed
+        let draw = parse("pen 10 10 20 0 0 20 speed=fast width=3").unwrap();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Pen);
+                assert_eq!(d.nums, vec![10, 10, 20, 0, 0, 20]);
+                assert_eq!(d.speed, Some(1600));
+                assert_eq!(d.width, Some(3));
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Erase by id
+        let draw = parse("erase @mydrawing").unwrap();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Erase);
+                assert_eq!(d.id, Some("mydrawing".to_string()));
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Clear
+        let draw = parse("clear").unwrap();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Clear);
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Answer
+        let draw = parse("answer \"# Hello\\nWorld\"").unwrap();
+        let is_no_input = !draw.posts_input();
+        match draw {
+            Line::Draw(d) => {
+                assert_eq!(d.shape, DrawShape::Answer);
+                assert_eq!(d.text, Some("# Hello\nWorld".to_string()));
+            }
+            _ => panic!("expected Draw"),
+        }
+
+        // Draw commands don't post input
+        assert!(is_no_input);
+    }
+
+    #[test]
+    fn rejects_malformed_draw_commands() {
+        for bad in [
+            "box",           // missing arguments
+            "box 10 10",     // not enough numbers
+            "box 10 10 50",  // not enough numbers
+            "circle 10 10",  // not enough numbers
+            "circle 10 10 -5", // negative radius
+            "line 10 10 10 10", // same points
+            "step 0 10 10",  // step out of range
+            "step 100 10 10", // step out of range
+            "label 10 10",   // missing text
+            "card 10 10",    // missing text
+            "text 10 10",    // missing text
+            "answer",        // missing text
+            "erase",         // missing @id or coordinates
+            "box #5 extra",  // element takes no extra args
+            "line #5",       // line doesn't take element
+            "box 10 10 50 20 color=unknown", // unknown color
+            "box 10 10 50 20 width=0", // width out of range
+            "box 10 10 50 20 width=25", // width out of range
+            "pen 10 10 speed=10", // speed out of range
+            "label 10 10 \"test\" icon=apple.logo", // refused icon
+            "clear extra",   // clear takes no arguments
+        ] {
+            assert!(parse(bad).is_err(), "expected error for: {bad}");
+        }
     }
 }
